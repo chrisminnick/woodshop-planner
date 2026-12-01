@@ -22,8 +22,9 @@
       <div class="brand">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="9" width="26" height="14" rx="2"/><path d="M7 13c5 1 9-1 18 1M7 18c6-1 11 1 18-1"/></svg>
         <span>Woodshop Planner</span>
-        <span id="saved" class="saved" aria-live="polite">Saved</span>
+        <span id="saved" class="saved" aria-live="polite"></span>
       </div>
+      <div id="account" class="account" aria-label="Account"></div>
       <button class="btn primary block" data-act="new">+ New project</button>
       <label class="mobile-only proj-select-wrap">
         <span class="sr-only">Open project</span>
@@ -31,7 +32,7 @@
       </label>
       <nav class="project-list desktop-only" id="project-list" aria-label="Projects"></nav>
       <div class="sidebar-foot desktop-only">
-        <p class="muted small">Projects are saved in this browser. Export a backup now and then.</p>
+        <p class="muted small" id="storage-note">Projects are saved in this browser. Export a backup now and then.</p>
         <div class="foot-btns">
           <button class="btn ghost small" data-act="export">Export backup</button>
           <button class="btn ghost small" data-act="import">Import</button>
