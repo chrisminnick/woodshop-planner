@@ -253,17 +253,37 @@
     const mode = form.dataset.mode;
     const err = form.querySelector('.auth-error');
     const btn = form.querySelector('button[type="submit"]');
+    const f = form.elements;
     err.textContent = '';
+    if (mode === 'reset' && f.password.value !== f.confirm.value) {
+      err.textContent = 'The two passwords don’t match.';
+      f.confirm.focus();
+      return;
+    }
     btn.disabled = true;
     try {
-      const r = await api('POST', `/api/auth/${mode}`, {
-        email: form.elements.email.value, password: form.elements.password.value,
-      });
+      let body;
+      if (mode === 'forgot') body = { email: f.email.value };
+      else if (mode === 'reset') body = { token: ui.resetToken, password: f.password.value };
+      else body = { email: f.email.value, password: f.password.value };
+      const r = await api('POST', `/api/auth/${mode}`, body);
       if (!r.ok) { err.textContent = (r.data && r.data.error) || 'Something went wrong. Try again.'; return; }
+      if (mode === 'forgot') {
+        ui.forgotSent = f.email.value.trim();
+        render();
+        return;
+      }
+      if (mode === 'reset') {
+        ui.resetToken = null;
+        // A reset logs out every session, so even the same person starts fresh from the server.
+        sync.authLost = false;
+      }
       await enterAccount(r.data.user);
       render();
       window.scrollTo(0, 0);
-      toast(mode === 'signup' ? 'Account created. Your projects will be saved to it.' : `Logged in as ${r.data.user.email}.`);
+      toast(mode === 'signup' ? 'Account created. Your projects will be saved to it.'
+        : mode === 'reset' ? 'Password changed. You’re logged in.'
+        : `Logged in as ${r.data.user.email}.`);
     } catch (e) {
       err.textContent = 'Couldn’t reach the server. Check your connection and try again.';
     } finally {
@@ -305,7 +325,27 @@
     }
   }
 
+  // Password reset links look like /#reset=<token>. Take the token and clear it from the address bar.
+  function takeResetToken() {
+    const m = location.hash.match(/^#reset=([A-Za-z0-9_-]+)$/);
+    if (!m) return false;
+    ui.resetToken = m[1];
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  // The link can also land in a tab where the app is already open (no page load).
+  window.addEventListener('hashchange', () => {
+    if (!takeResetToken() || !account.serverAvailable) return;
+    ui.view = 'auth';
+    ui.authMode = 'reset';
+    ui.focusAfter = '#auth-form input[name="password"]';
+    render();
+    window.scrollTo(0, 0);
+  });
+
   async function init() {
+    takeResetToken();
     try {
       const r = await api('GET', '/api/me');
       account.serverAvailable = true;
@@ -314,6 +354,11 @@
       // No server (e.g. opened from file://) or it's unreachable: guest mode.
     }
     if (!account.user) ui.view = state.activeId ? 'project' : 'new';
+    if (ui.resetToken && account.serverAvailable) {
+      ui.view = 'auth';
+      ui.authMode = 'reset';
+      ui.focusAfter = '#auth-form input[name="password"]';
+    }
     render();
     document.querySelectorAll('textarea').forEach(autosize);
   }
@@ -583,29 +628,70 @@
       : 'Projects are saved in this browser. Export a backup now and then.';
   }
 
+  // One form, four modes: login, signup, forgot (request a reset email), reset (choose a new password).
   function renderAuth() {
-    const signup = ui.authMode === 'signup';
-    return `
-      <div class="auth-wrap">
-        <form class="auth-card" id="auth-form" data-mode="${signup ? 'signup' : 'login'}" novalidate>
-          <h1>${signup ? 'Create your account' : 'Log in'}</h1>
-          <p class="lead">${signup
-            ? 'Save your projects to an account so they’re on every device and safe if this browser’s data is cleared.'
-            : sync.authLost ? 'Your session ended. Log in again and your unsaved changes will be saved.' : 'Pick up your projects on any device.'}</p>
-          <label class="field">Email
-            <input type="email" name="email" autocomplete="email" required ${sync.authLost && account.user ? `value="${esc(account.user.email)}"` : ''}>
-          </label>
-          <label class="field">Password
-            <input type="password" name="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="8" required>
-            ${signup ? '<span class="muted small">At least 8 characters.</span>' : ''}
-          </label>
-          <p class="auth-error" role="alert"></p>
-          <button class="btn primary block" type="submit">${signup ? 'Create account' : 'Log in'}</button>
-          <p class="auth-switch">${signup ? 'Already have an account?' : 'New here?'}
-            <button type="button" class="link" data-act="show-auth" data-mode="${signup ? 'login' : 'signup'}">${signup ? 'Log in' : 'Create an account'}</button>
-          </p>
-          ${sync.authLost ? '' : '<p class="center"><button type="button" class="btn ghost" data-act="cancel-auth">Keep working without an account</button></p>'}
-        </form>
+    const mode = ui.authMode;
+    const keepWorking = sync.authLost ? ''
+      : '<p class="center"><button type="button" class="btn ghost" data-act="cancel-auth">Keep working without an account</button></p>';
+    const switchTo = (label, target, text) =>
+      `<p class="auth-switch">${label} <button type="button" class="link" data-act="show-auth" data-mode="${target}">${text}</button></p>`;
+    const emailField = (value) => `<label class="field">Email
+        <input type="email" name="email" autocomplete="email" required value="${esc(value || '')}">
+      </label>`;
+    const newPassword = `<label class="field">New password
+        <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+        <span class="muted small">At least 8 characters.</span>
+      </label>`;
+    let body;
+
+    if (mode === 'forgot' && ui.forgotSent) {
+      body = `<h1>Check your email</h1>
+        <p class="lead">If <strong>${esc(ui.forgotSent)}</strong> has an account, we’ve sent it a link to choose a new password. The link works for 1 hour.</p>
+        <p class="muted small">Nothing arrived after a few minutes? Check your spam folder, or try again.</p>
+        <button type="button" class="btn primary block" data-act="show-auth" data-mode="login">Back to log in</button>
+        ${switchTo('Wrong address?', 'forgot', 'Try again')}`;
+      return `<div class="auth-wrap"><div class="auth-card">${body}</div></div>`;
+    }
+
+    if (mode === 'forgot') {
+      body = `<h1>Reset your password</h1>
+        <p class="lead">Enter your account’s email and we’ll send you a link to choose a new password.</p>
+        ${emailField(account.user ? account.user.email : '')}
+        <p class="auth-error" role="alert"></p>
+        <button class="btn primary block" type="submit">Send reset link</button>
+        ${switchTo('Remembered it?', 'login', 'Log in')}`;
+    } else if (mode === 'reset') {
+      body = `<h1>Choose a new password</h1>
+        <p class="lead">After this you’ll be logged in here and logged out everywhere else.</p>
+        ${newPassword}
+        <label class="field">Type it again
+          <input type="password" name="confirm" autocomplete="new-password" minlength="8" required>
+        </label>
+        <p class="auth-error" role="alert"></p>
+        <button class="btn primary block" type="submit">Save new password</button>
+        ${switchTo('Link expired?', 'forgot', 'Send a new one')}`;
+    } else if (mode === 'signup') {
+      body = `<h1>Create your account</h1>
+        <p class="lead">Save your projects to an account so they’re on every device and safe if this browser’s data is cleared.</p>
+        ${emailField()}
+        ${newPassword.replace('New password', 'Password')}
+        <p class="auth-error" role="alert"></p>
+        <button class="btn primary block" type="submit">Create account</button>
+        ${switchTo('Already have an account?', 'login', 'Log in')}`;
+    } else {
+      body = `<h1>Log in</h1>
+        <p class="lead">${sync.authLost ? 'Your session ended. Log in again and your unsaved changes will be saved.' : 'Pick up your projects on any device.'}</p>
+        ${emailField(sync.authLost && account.user ? account.user.email : '')}
+        <label class="field">Password
+          <input type="password" name="password" autocomplete="current-password" required>
+        </label>
+        <p class="forgot-link"><button type="button" class="link" data-act="show-auth" data-mode="forgot">Forgot your password?</button></p>
+        <p class="auth-error" role="alert"></p>
+        <button class="btn primary block" type="submit">Log in</button>
+        ${switchTo('New here?', 'signup', 'Create an account')}`;
+    }
+    return `<div class="auth-wrap">
+        <form class="auth-card" id="auth-form" data-mode="${mode}" novalidate>${body}${mode === 'reset' ? '' : keepWorking}</form>
       </div>`;
   }
 
@@ -1307,7 +1393,8 @@
       case 'export': exportData(); return;
       case 'import': $('#import-file').click(); return;
       case 'show-auth':
-        ui.authMode = btn.dataset.mode === 'signup' ? 'signup' : 'login';
+        ui.authMode = ['signup', 'forgot'].includes(btn.dataset.mode) ? btn.dataset.mode : 'login';
+        ui.forgotSent = null;
         ui.view = 'auth';
         ui.focusAfter = '#auth-form input[name="email"]';
         render(); window.scrollTo(0, 0); return;

@@ -16,10 +16,22 @@ function cookieOpts(secure) {
   return { httpOnly: true, sameSite: 'lax', secure, path: '/', maxAge: SESSION_MS };
 }
 
-function createAuth(db, { secureCookies }) {
+const RESET_MS = 60 * 60 * 1000;      // reset links work for 1 hour
+const RESET_COOLDOWN_MS = 60 * 1000;  // at most one reset email per account per minute
+
+function createAuth(db, { secureCookies, mailer, publicUrl }) {
   const q = {
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)'),
+    updatePassword: db.prepare('UPDATE users SET password_hash = ? WHERE id = ?'),
+    deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+    lastReset: db.prepare('SELECT MAX(created_at) AS t FROM password_resets WHERE user_id = ?'),
+    // Only the newest link works: issuing one, or using one, voids the rest.
+    clearResets: db.prepare('DELETE FROM password_resets WHERE user_id = ?'),
+    insertReset: db.prepare('INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
+    reset: db.prepare(`SELECT r.user_id, r.expires_at, r.used_at, u.email FROM password_resets r
+                       JOIN users u ON u.id = r.user_id WHERE r.token_hash = ?`),
+    useReset: db.prepare('UPDATE password_resets SET used_at = ? WHERE token_hash = ? AND used_at IS NULL'),
     insertSession: db.prepare('INSERT INTO sessions (id_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
     session: db.prepare(`SELECT s.id_hash, s.expires_at, u.id, u.email FROM sessions s
                          JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?`),
@@ -102,6 +114,55 @@ function createAuth(db, { secureCookies }) {
     q.purge.run(Date.now());
     startSession(res, user.id);
     res.json({ user: { id: user.id, email: user.email } });
+  });
+
+  // Always answers the same way so it can't be used to discover which emails
+  // have accounts. The email itself is sent after responding.
+  router.post('/forgot', (req, res) => {
+    const parsed = schemas.email.safeParse(req.body && req.body.email);
+    if (!parsed.success) return res.status(400).json({ error: 'Please enter a valid email address.' });
+    res.json({ ok: true });
+
+    const user = q.userByEmail.get(parsed.data);
+    if (!user) return;
+    const now = Date.now();
+    const last = q.lastReset.get(user.id).t;
+    if (last && now - last < RESET_COOLDOWN_MS) return;
+    const token = crypto.randomBytes(32).toString('base64url');
+    db.transaction(() => {
+      q.clearResets.run(user.id);
+      q.insertReset.run(hashToken(token), user.id, now, now + RESET_MS);
+    })();
+    // The token goes after # so it never reaches a server log or a Referer header.
+    const base = publicUrl || `${req.protocol}://${req.get('host')}`;
+    mailer.send('password-reset', {
+      to: user.email,
+      subject: 'Reset your Woodshop Planner password',
+      parameters: { resetUrl: `${base.replace(/\/$/, '')}/#reset=${token}`, email: user.email, expiresIn: '1 hour' },
+    }).catch((e) => console.error('Password reset email failed:', e.message));
+  });
+
+  router.post('/reset', async (req, res) => {
+    const parsed = schemas.reset.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+    const { token, password } = parsed.data;
+    const h = hashToken(token);
+    const row = q.reset.get(h);
+    if (!row || row.used_at || row.expires_at < Date.now()) {
+      return res.status(400).json({ error: 'This reset link has expired or was already used. Request a new one.' });
+    }
+    const hash = await argon2.hash(password, { type: argon2.argon2id });
+    const ok = db.transaction(() => {
+      // Claim the token atomically so two submissions can't both succeed.
+      if (q.useReset.run(Date.now(), h).changes !== 1) return false;
+      q.updatePassword.run(hash, row.user_id);
+      q.deleteUserSessions.run(row.user_id); // log out everywhere, in case someone else had access
+      q.clearResets.run(row.user_id);
+      return true;
+    })();
+    if (!ok) return res.status(400).json({ error: 'This reset link has expired or was already used. Request a new one.' });
+    startSession(res, row.user_id);
+    res.json({ user: { id: row.user_id, email: row.email } });
   });
 
   router.post('/logout', (req, res) => {

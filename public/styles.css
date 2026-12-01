@@ -178,6 +178,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 .field input { font-weight: 400; padding: 9px 10px; }
 .auth-error { color: var(--danger); font-size: .88rem; min-height: 1.2em; margin: -4px 0; }
 .auth-error:empty { display: none; }
+.forgot-link { margin: -6px 0 0; text-align: right; font-size: .88rem; }
 .auth-switch { font-size: .9rem; color: var(--muted); text-align: center; }
 .auth-card .center .btn { margin-top: 0; }
 .migrate-banner {

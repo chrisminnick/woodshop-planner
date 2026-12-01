@@ -8,10 +8,14 @@ const { openDb } = require('./db');
 const { createAuth } = require('./auth');
 const { createProjectsRouter } = require('./projects');
 const { requireNetlifyProxy } = require('./proxy');
+const { consoleMailer, mailerFromEnv } = require('./mailer');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-function createApp({ dbPath = ':memory:', secureCookies = false, trustProxy = false, proxySecret = '' } = {}) {
+function createApp({
+  dbPath = ':memory:', secureCookies = false, trustProxy = false, proxySecret = '',
+  mailer = consoleMailer, publicUrl = '',
+} = {}) {
   const db = openDb(dbPath);
   const app = express();
   if (trustProxy) app.set('trust proxy', trustProxy);
@@ -50,7 +54,7 @@ function createApp({ dbPath = ':memory:', secureCookies = false, trustProxy = fa
   });
   api.use(express.json({ limit: '1mb' }));
 
-  const auth = createAuth(db, { secureCookies });
+  const auth = createAuth(db, { secureCookies, mailer, publicUrl });
   api.use(auth.loadUser);
   api.use('/auth', auth.router);
   api.get('/me', (req, res) => (req.user ? res.json({ user: req.user }) : res.status(401).json({ error: 'Not logged in.' })));
@@ -81,7 +85,12 @@ if (require.main === module) {
     secureCookies: prod,
     trustProxy: !tp ? false : (/^\d+$/.test(tp) ? Number(tp) : tp === 'true' ? true : tp),
     proxySecret: process.env.NETLIFY_PROXY_SECRET || '',
+    mailer: mailerFromEnv(process.env),
+    publicUrl: process.env.PUBLIC_URL || '',
   });
+  if (prod && !mailerFromEnv(process.env).configured) {
+    console.warn('Email is not configured (PUBLIC_URL, NETLIFY_EMAILS_SECRET, EMAIL_FROM): password reset emails cannot be sent.');
+  }
   if (prod && !process.env.NETLIFY_PROXY_SECRET) {
     console.warn('NETLIFY_PROXY_SECRET is not set: the API accepts requests that did not come through Netlify.');
   }

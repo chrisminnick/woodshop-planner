@@ -23,3 +23,14 @@ services:
       # Must match NETLIFY_PROXY_SECRET in the Netlify site's environment variables.
       - key: NETLIFY_PROXY_SECRET
         sync: false
+      # Password reset emails, sent through the Netlify Email Integration.
+      # Your Netlify site's public URL, e.g. https://woodshop.netlify.app (used for
+      # reset links and to reach the email function).
+      - key: PUBLIC_URL
+        sync: false
+      # Same value as NETLIFY_EMAILS_SECRET in the Netlify site's settings.
+      - key: NETLIFY_EMAILS_SECRET
+        sync: false
+      # Sender address on your Mailgun domain, e.g. "Woodshop Planner <no-reply@mg.example.com>".
+      - key: EMAIL_FROM
+        sync: false

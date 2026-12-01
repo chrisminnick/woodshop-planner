@@ -6,9 +6,14 @@ const { z } = require('zod');
 // but older or imported data may differ, so allow any short safe token.
 const id = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
 
-const credentials = z.object({
-  email: z.string().trim().toLowerCase().email().max(254),
-  password: z.string().min(8, 'Password must be at least 8 characters.').max(200),
+const email = z.string().trim().toLowerCase().email().max(254);
+const password = z.string().min(8, 'Password must be at least 8 characters.').max(200);
+
+const credentials = z.object({ email, password });
+
+const reset = z.object({
+  token: z.string().min(20).max(200).regex(/^[A-Za-z0-9_-]+$/, 'This reset link is not valid.'),
+  password,
 });
 
 // Mirrors the project shape built by createProject() in public/app.js.
@@ -44,4 +49,4 @@ const prefs = z.object({
   settings: z.object({ kerf: z.number().nonnegative().max(1).optional() }).passthrough().default({}),
 });
 
-module.exports = { id, credentials, project, putProject, bulk, prefs };
+module.exports = { id, email, credentials, reset, project, putProject, bulk, prefs };
