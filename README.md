@@ -37,6 +37,7 @@ docker run -p 3000:3000 -v "$PWD/data:/app/data" -e TRUST_PROXY=1 woodshop-plann
 ```
 
 - Mount a **persistent volume at `/app/data`**, or the database is lost on every redeploy.
+- The container runs as the non-root `node` user (uid 1000), so it must be able to write the mounted folder. On a Linux host with a bind mount, run `sudo chown 1000:1000 data` first. Managed volumes on hosting platforms usually handle this already.
 - Serve it over **HTTPS**. The image sets `NODE_ENV=production`, and browsers won't send the `Secure` session cookie over plain HTTP.
 - Run a single instance. SQLite is a local file, so the app doesn't scale horizontally as-is.
 - Back up the database with `sqlite3 /app/data/woodshop.db ".backup backup.db"`.
