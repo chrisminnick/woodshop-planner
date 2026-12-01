@@ -29,6 +29,8 @@ async function setup() {
   const app = createApp({ mailer, publicUrl: 'https://woodshop.example' });
   const owner = client(app);
   assert.equal((await owner.post('/api/auth/signup', { email: 'ann@example.com', password: 'old password' })).status, 201);
+  await tick();
+  mailer.sent.length = 0; // drop the signup verification email; these tests count reset emails
   return { app, mailer, owner };
 }
 

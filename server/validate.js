@@ -11,10 +11,9 @@ const password = z.string().min(8, 'Password must be at least 8 characters.').ma
 
 const credentials = z.object({ email, password });
 
-const reset = z.object({
-  token: z.string().min(20).max(200).regex(/^[A-Za-z0-9_-]+$/, 'This reset link is not valid.'),
-  password,
-});
+const token = z.string().min(20).max(200).regex(/^[A-Za-z0-9_-]+$/, 'This link is not valid.');
+
+const reset = z.object({ token, password });
 
 // Mirrors the project shape built by createProject() in public/app.js.
 // Inner items are passthrough so new client fields don't need a server change,
@@ -49,4 +48,4 @@ const prefs = z.object({
   settings: z.object({ kerf: z.number().nonnegative().max(1).optional() }).passthrough().default({}),
 });
 
-module.exports = { id, email, credentials, reset, project, putProject, bulk, prefs };
+module.exports = { id, email, token, credentials, reset, project, putProject, bulk, prefs };

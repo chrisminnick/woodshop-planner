@@ -45,6 +45,17 @@ const MIGRATIONS = [
   );
   CREATE INDEX password_resets_user ON password_resets(user_id);
   `,
+  // Existing accounts start unverified too; they'll see the "confirm your email" banner.
+  `
+  ALTER TABLE users ADD COLUMN email_verified_at INTEGER;
+  CREATE TABLE email_verifications (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX email_verifications_user ON email_verifications(user_id);
+  `,
 ];
 
 function openDb(dbPath) {

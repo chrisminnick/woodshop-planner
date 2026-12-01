@@ -232,6 +232,7 @@
     ui.view = state.activeId ? 'project' : 'new';
     ui.tab = 'overview';
     ui.confirmDelete = false;
+    ui.verifyDismissed = false;
     const local = loadLocal();
     ui.migrateCount = local.projects.length && !lsGet(DECLINED_KEY(user)) ? local.projects.length : 0;
     setStatus('idle');
@@ -281,7 +282,7 @@
       await enterAccount(r.data.user);
       render();
       window.scrollTo(0, 0);
-      toast(mode === 'signup' ? 'Account created. Your projects will be saved to it.'
+      toast(mode === 'signup' ? 'Account created. Check your email for a link to confirm your address.'
         : mode === 'reset' ? 'Password changed. You’re logged in.'
         : `Logged in as ${r.data.user.email}.`);
     } catch (e) {
@@ -325,27 +326,59 @@
     }
   }
 
-  // Password reset links look like /#reset=<token>. Take the token and clear it from the address bar.
-  function takeResetToken() {
-    const m = location.hash.match(/^#reset=([A-Za-z0-9_-]+)$/);
-    if (!m) return false;
-    ui.resetToken = m[1];
+  // Emailed links look like /#reset=<token> or /#verify=<token>. Take the token
+  // and clear it from the address bar so it isn't bookmarked or shared.
+  function takeLinkToken() {
+    const m = location.hash.match(/^#(reset|verify)=([A-Za-z0-9_-]+)$/);
+    if (!m) return null;
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
-    return true;
+    return { kind: m[1], token: m[2] };
   }
 
-  // The link can also land in a tab where the app is already open (no page load).
-  window.addEventListener('hashchange', () => {
-    if (!takeResetToken() || !account.serverAvailable) return;
+  function showReset(token) {
+    ui.resetToken = token;
     ui.view = 'auth';
     ui.authMode = 'reset';
     ui.focusAfter = '#auth-form input[name="password"]';
+  }
+
+  async function confirmEmail(token) {
+    try {
+      const r = await api('POST', '/api/auth/verify', { token });
+      if (!r.ok) { toast((r.data && r.data.error) || 'Couldn’t confirm your email. Try again.'); return; }
+      if (account.user && account.user.email === r.data.user.email) account.user.emailVerified = true;
+      toast(`Thanks! ${r.data.user.email} is confirmed.`);
+      render();
+    } catch (e) {
+      toast('Couldn’t reach the server to confirm your email. Try the link again.');
+    }
+  }
+
+  async function resendVerification(btn) {
+    btn.disabled = true;
+    try {
+      const r = await call('POST', '/api/auth/resend-verification');
+      if (r.ok && r.data.alreadyVerified) { account.user.emailVerified = true; render(); toast('Your email is already confirmed.'); return; }
+      toast(r.ok ? `Sent. Check ${account.user.email} for the link (and your spam folder).` : (r.data && r.data.error) || 'Couldn’t send the email. Try again later.');
+    } catch (e) {
+      toast(e instanceof AuthLost ? 'Your session ended. Log in again.' : 'Couldn’t reach the server. Try again in a moment.');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // A link can also land in a tab where the app is already open (no page load).
+  window.addEventListener('hashchange', () => {
+    const link = takeLinkToken();
+    if (!link || !account.serverAvailable) return;
+    if (link.kind === 'verify') { confirmEmail(link.token); return; }
+    showReset(link.token);
     render();
     window.scrollTo(0, 0);
   });
 
   async function init() {
-    takeResetToken();
+    const link = takeLinkToken();
     try {
       const r = await api('GET', '/api/me');
       account.serverAvailable = true;
@@ -354,13 +387,10 @@
       // No server (e.g. opened from file://) or it's unreachable: guest mode.
     }
     if (!account.user) ui.view = state.activeId ? 'project' : 'new';
-    if (ui.resetToken && account.serverAvailable) {
-      ui.view = 'auth';
-      ui.authMode = 'reset';
-      ui.focusAfter = '#auth-form input[name="password"]';
-    }
+    if (link && account.serverAvailable && link.kind === 'reset') showReset(link.token);
     render();
     document.querySelectorAll('textarea').forEach(autosize);
+    if (link && account.serverAvailable && link.kind === 'verify') confirmEmail(link.token);
   }
 
   /* ---------- helpers ---------- */
@@ -707,16 +737,30 @@
     </div>`;
   }
 
+  // Shown until the account's email is confirmed. "Not now" hides it until the next page load.
+  function renderVerifyBanner() {
+    if (!account.user || account.user.emailVerified !== false || ui.verifyDismissed) return '';
+    return `<div class="migrate-banner verify-banner" role="region" aria-label="Confirm your email">
+      <p>Please confirm your email. We sent a link to <strong>${esc(account.user.email)}</strong>. It lets you reset your password if you forget it.</p>
+      <div class="migrate-btns">
+        <button class="btn primary small" data-act="resend-verify">Resend email</button>
+        <button class="btn ghost small" data-act="verify-dismiss">Not now</button>
+      </div>
+    </div>`;
+  }
+
+  const banners = () => renderVerifyBanner() + renderMigrateBanner();
+
   function renderMain() {
     const main = $('#main');
     const p = active();
     if (ui.view === 'loading') { main.innerHTML = ''; return; }
     if (ui.view === 'auth') { main.innerHTML = renderAuth(); return; }
     if (ui.view === 'new' || !p) {
-      main.innerHTML = renderMigrateBanner() + renderTemplates();
+      main.innerHTML = banners() + renderTemplates();
       return;
     }
-    main.innerHTML = renderMigrateBanner() + `
+    main.innerHTML = banners() + `
       <header class="proj-head">
         <label class="sr-only" for="proj-name">Project name</label>
         <input id="proj-name" class="proj-name" data-coll="project" data-field="name" value="${esc(p.name)}" placeholder="Project name" autocomplete="off">
@@ -1402,6 +1446,8 @@
         ui.view = active() ? 'project' : 'new'; render(); return;
       case 'logout': logout(); return;
       case 'migrate': migrateLocal(); return;
+      case 'resend-verify': resendVerification(btn); return;
+      case 'verify-dismiss': ui.verifyDismissed = true; render(); return;
       case 'migrate-decline':
         try { localStorage.setItem(DECLINED_KEY(account.user), '1'); } catch (err) { /* ignore */ }
         ui.migrateCount = 0;

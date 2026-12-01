@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Confirm your email for Woodshop Planner</title>
+</head>
+<body style="margin:0;padding:0;background:#f6f1e8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#2a231b;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f1e8;">
+    <tr>
+      <td align="center" style="padding:32px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#fffdf9;border:1px solid #e3d8c6;border-radius:10px;">
+          <tr>
+            <td style="padding:28px 28px 8px;">
+              <p style="margin:0 0 4px;font-family:Georgia,'Palatino Linotype',serif;font-size:18px;font-weight:bold;">Woodshop Planner</p>
+              <h1 style="margin:16px 0 12px;font-family:Georgia,'Palatino Linotype',serif;font-size:24px;line-height:1.25;">Confirm your email</h1>
+              <p style="margin:0 0 20px;font-size:16px;line-height:1.5;">Thanks for signing up for Woodshop Planner. Click the button to confirm that <strong>{{email}}</strong> is your address, so you can reset your password if you ever forget it.</p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:0 28px 24px;">
+              <a href="{{verifyUrl}}" style="display:inline-block;background:#a9521f;color:#ffffff;text-decoration:none;font-weight:bold;font-size:16px;padding:12px 24px;border-radius:8px;">Confirm my email</a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 28px 28px;">
+              <p style="margin:0 0 12px;font-size:14px;line-height:1.5;color:#6c5f50;">This link expires in {{expiresIn}}. If the button doesn’t work, copy this address into your browser:</p>
+              <p style="margin:0 0 20px;font-size:13px;line-height:1.4;word-break:break-all;"><a href="{{verifyUrl}}" style="color:#a9521f;">{{verifyUrl}}</a></p>
+              <p style="margin:0;font-size:14px;line-height:1.5;color:#6c5f50;">If you didn’t create a Woodshop Planner account, you can ignore this email.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

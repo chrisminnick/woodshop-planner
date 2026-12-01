@@ -31,7 +31,7 @@ Set these as environment variables or in a `.env` file (see `.env.example`):
 | `NETLIFY_EMAILS_SECRET` | — | Same secret as the Netlify Email Integration's `NETLIFY_EMAILS_SECRET` |
 | `EMAIL_FROM` | — | Sender address on your Mailgun domain |
 
-Without the three email variables, password reset links are printed to the server console in development. In production nothing is sent, and links are never written to the logs.
+Without the three email variables, password reset and email confirmation links are printed to the server console in development. In production nothing is sent, and links are never written to the logs.
 
 ## Deploy: Netlify + Render
 
@@ -46,15 +46,22 @@ Netlify serves the frontend and proxies `/api/*` to the server running on Render
    - `https://<your-render-url>/api/me` returns 403. Direct API calls that skip Netlify are refused.
    - Sign up on the Netlify site, reload, and your projects are still there.
 
-### Password reset email
+### Password reset and email confirmation
 
-Reset emails go through the [Netlify Email Integration](https://docs.netlify.com/extend/install-and-use/setup-guides/email-integration/) (Mailgun). The Render server calls your Netlify site's email function at `/.netlify/functions/emails/password-reset`. The template is `emails/password-reset/index.html`, with the `{{resetUrl}}`, `{{email}}` and `{{expiresIn}}` parameters.
+Reset and confirmation emails go through the [Netlify Email Integration](https://docs.netlify.com/extend/install-and-use/setup-guides/email-integration/) (Mailgun). The Render server calls your Netlify site's email function at `/.netlify/functions/emails/<template>`. The templates are:
+
+- `emails/password-reset/index.html`, with the `{{resetUrl}}`, `{{email}}` and `{{expiresIn}}` parameters
+- `emails/verify-email/index.html`, with the `{{verifyUrl}}`, `{{email}}` and `{{expiresIn}}` parameters
 
 1. In Netlify, enable the Email Integration and set its variables (`NETLIFY_EMAILS_PROVIDER=mailgun`, `NETLIFY_EMAILS_PROVIDER_API_KEY`, `NETLIFY_EMAILS_SECRET`, `NETLIFY_EMAILS_MAILGUN_DOMAIN`, `NETLIFY_EMAILS_MAILGUN_HOST_REGION`). The template folder is the default `./emails`.
 2. On Render, set `PUBLIC_URL` (your Netlify URL, no trailing slash), `NETLIFY_EMAILS_SECRET` (the same value as in Netlify), and `EMAIL_FROM` (an address on your Mailgun domain). If the Blueprint already exists, add them under the service's **Environment** tab, because Render only prompts for new `sync: false` variables when a Blueprint is first created.
-3. Test it: on the site, choose **Log in → Forgot your password?** and enter your email. If nothing arrives, check Render's logs for `Password reset email failed`, and Mailgun's logs.
+3. Test it: on the site, choose **Log in → Forgot your password?** and enter your email. If nothing arrives, check Render's logs for `Password reset email failed` or `Verification email failed`, and Mailgun's logs. On a Mailgun sandbox domain, only authorized recipients get mail.
 
-Reset links are single-use, expire after 1 hour, and only the newest link for an account works. Resetting logs the account out everywhere. Requests are limited to one email per account per minute.
+Reset links are single-use, expire after 1 hour, and only the newest link for an account works. Resetting logs the account out everywhere.
+
+New accounts get a confirmation email. Unconfirmed users can still use everything. They see a banner asking them to confirm, with a **Resend email** button. Confirmation links expire after 24 hours. Completing a password reset also confirms the address, since the link came from that inbox. Accounts created before this feature start unconfirmed and see the banner too.
+
+Each account gets at most one email of each kind per minute.
 
 Render redeploys on every push to `main`. Its disk means each deploy has a short downtime (no zero-downtime deploys), and the service can't scale past one instance, which SQLite needs anyway.
 
@@ -75,4 +82,4 @@ docker run -p 3000:3000 -v "$PWD/data:/app/data" -e TRUST_PROXY=1 woodshop-plann
 
 ## Not yet included
 
-Email verification, sign-in with Google/GitHub, and sharing projects between users.
+Sign-in with Google/GitHub, and sharing projects between users.
