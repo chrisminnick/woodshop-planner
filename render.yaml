@@ -1,0 +1,25 @@
+# Render Blueprint for the API server. Create it in the Render Dashboard:
+# New → Blueprint → pick this repo. See README "Deploy: Netlify + Render".
+services:
+  - type: web
+    name: woodshop-planner-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # The free plan has no persistent disk, so leave plan unset (paid default) or pick a paid plan.
+    region: oregon
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    disk:
+      name: data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Requests pass through Netlify's proxy, then Render's. If /api/health via
+      # your Netlify URL doesn't show your own IP, adjust this hop count.
+      - key: TRUST_PROXY
+        value: "2"
+      # Must match NETLIFY_PROXY_SECRET in the Netlify site's environment variables.
+      - key: NETLIFY_PROXY_SECRET
+        sync: false

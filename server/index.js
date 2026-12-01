@@ -7,10 +7,11 @@ const cookieParser = require('cookie-parser');
 const { openDb } = require('./db');
 const { createAuth } = require('./auth');
 const { createProjectsRouter } = require('./projects');
+const { requireNetlifyProxy } = require('./proxy');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
-function createApp({ dbPath = ':memory:', secureCookies = false, trustProxy = false } = {}) {
+function createApp({ dbPath = ':memory:', secureCookies = false, trustProxy = false, proxySecret = '' } = {}) {
   const db = openDb(dbPath);
   const app = express();
   if (trustProxy) app.set('trust proxy', trustProxy);
@@ -34,6 +35,10 @@ function createApp({ dbPath = ':memory:', secureCookies = false, trustProxy = fa
   app.use(cookieParser());
 
   const api = express.Router();
+  // For the host's health checks; it calls the server directly, not through the proxy.
+  // `ip` is the caller's own address as the server sees it, to confirm TRUST_PROXY is right.
+  api.get('/health', (req, res) => res.json({ ok: true, ip: req.ip }));
+  if (proxySecret) api.use(requireNetlifyProxy(proxySecret));
   // CSRF: on top of SameSite=Lax cookies, every write must carry a custom
   // header. Cross-site pages can't send one without a CORS preflight, and this
   // server never approves preflights.
@@ -74,8 +79,12 @@ if (require.main === module) {
   const app = createApp({
     dbPath: process.env.DATABASE_PATH || path.join(__dirname, '..', 'data', 'woodshop.db'),
     secureCookies: prod,
-    trustProxy: tp === undefined ? false : (/^\d+$/.test(tp) ? Number(tp) : tp === 'true' ? true : tp),
+    trustProxy: !tp ? false : (/^\d+$/.test(tp) ? Number(tp) : tp === 'true' ? true : tp),
+    proxySecret: process.env.NETLIFY_PROXY_SECRET || '',
   });
+  if (prod && !process.env.NETLIFY_PROXY_SECRET) {
+    console.warn('NETLIFY_PROXY_SECRET is not set: the API accepts requests that did not come through Netlify.');
+  }
   const server = app.listen(port, () => console.log(`Woodshop Planner listening on http://localhost:${port}`));
   const shutdown = () => server.close(() => { app.locals.db.close(); process.exit(0); });
   process.on('SIGTERM', shutdown);

@@ -1,0 +1,27 @@
+# Netlify serves the static frontend and proxies /api to the Render server.
+# The browser only talks to the Netlify domain, so the login cookie is first-party.
+
+[build]
+  publish = "public"
+  command = ""
+
+[[redirects]]
+  from = "/api/*"
+  # Replace with your Render service URL (Render Dashboard → the service → its .onrender.com address).
+  to = "https://woodshop-planner-api.onrender.com/api/:splat"
+  status = 200
+  force = true
+  # Netlify signs every proxied request with this env var's value (x-nf-sign header).
+  # Set NETLIFY_PROXY_SECRET in Netlify (scope must include Runtime) and on Render.
+  signed = "NETLIFY_PROXY_SECRET"
+
+# Netlify serves the pages now, so it sends the security headers the Express server
+# would otherwise add. Keep this CSP in sync with helmet's in server/index.js.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    X-Frame-Options = "DENY"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"

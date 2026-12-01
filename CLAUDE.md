@@ -18,6 +18,8 @@ Woodshop Planner is a web app for planning woodworking projects: cut lists, cutt
 - `node --test --test-name-pattern="409" ` runs a single test by name.
 - `docker build -t woodshop . && docker run -p 3000:3000 -v $PWD/data:/app/data woodshop` builds and runs the container image.
 
+Production runs as Netlify (static `public/`, config in `netlify.toml`) proxying `/api/*` to a Render Docker service (`render.yaml`, persistent disk at `/app/data`). The README has the deploy steps.
+
 There is no frontend test suite or linter.
 
 ## Frontend architecture (`public/`)
@@ -50,8 +52,10 @@ Four files, loaded in order by `index.html`:
 
 ## Server architecture (`server/`)
 
-- `index.js` exports `createApp({ dbPath, secureCookies, trustProxy })` and only listens when run directly. Middleware order: helmet (CSP) → cookies → `/api` router (CSRF header check → JSON body (1 MB) → `loadUser` → `/auth` → `/me` → `requireUser` → project routes) → static `public/`.
+- `index.js` exports `createApp({ dbPath, secureCookies, trustProxy, proxySecret })` and only listens when run directly. Middleware order: helmet (CSP) → cookies → `/api` router (`/health` → Netlify signature check if `proxySecret` → CSRF header check → JSON body (1 MB) → `loadUser` → `/auth` → `/me` → `requireUser` → project routes) → static `public/`.
 - **CSRF:** every non-GET `/api` request must send `X-Requested-With: fetch`. The frontend's `api()` helper does this, and tests do it in `client()`.
+- `proxy.js` verifies Netlify's signed-proxy header (`x-nf-sign`, an HS256 JWS) when `NETLIFY_PROXY_SECRET` is set, so the Render URL can't be called directly. `/api/health` stays open for Render's health check.
+- The CSP exists twice: helmet in `index.js` (for pages Express serves) and `netlify.toml` (for pages Netlify serves). Keep them in sync.
 - `db.js` holds schema migrations as an append-only `MIGRATIONS` array tracked by `PRAGMA user_version`. Never edit a shipped migration; add a new one.
 - `auth.js`: argon2id password hashes. Sessions are random tokens stored **only as SHA-256 hashes** in `sessions`, with a 30-day sliding expiry and an httpOnly `SameSite=Lax` `sid` cookie (`Secure` in production). `/auth/*` is rate-limited.
 - `projects.js`: projects are stored as **one JSON blob per project** (`projects.data`), keyed by `(user_id, id)`, so project ids only need to be unique per user. Every query is scoped by `req.user.id`.

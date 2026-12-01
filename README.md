@@ -25,9 +25,25 @@ Set these as environment variables or in a `.env` file (see `.env.example`):
 | `PORT` | `3000` | HTTP port |
 | `DATABASE_PATH` | `./data/woodshop.db` | SQLite file. Keep it on persistent storage |
 | `NODE_ENV` | — | `production` makes the session cookie `Secure` (HTTPS required) |
-| `TRUST_PROXY` | — | Set to `1` (or `true`) behind a reverse proxy or a PaaS load balancer |
+| `TRUST_PROXY` | — | Number of proxies in front of the server (e.g. `1` behind one load balancer) |
+| `NETLIFY_PROXY_SECRET` | — | When set, the API only accepts requests signed by the Netlify proxy (see below) |
 
-## Deploy
+## Deploy: Netlify + Render
+
+Netlify serves the frontend and proxies `/api/*` to the server running on Render, so users only ever see your Netlify domain. `netlify.toml` and `render.yaml` hold the config.
+
+1. **Make a shared secret:** `openssl rand -base64 32`. Keep it somewhere safe; you'll paste it into both services.
+2. **Render (API):** Dashboard → **New → Blueprint** → choose this repo. Render reads `render.yaml` and creates a Docker web service with a 1 GB disk at `/app/data`. When it asks for `NETLIFY_PROXY_SECRET`, paste the secret. Persistent disks need a paid instance type; the free plan won't keep your database. When it's live, note its URL (e.g. `https://woodshop-planner-api.onrender.com`).
+3. **Point Netlify at it:** if your Render URL differs from the one in `netlify.toml`'s `[[redirects]] to = …`, change it there and push.
+4. **Netlify (frontend):** **Add new site → Import an existing project** → this repo. `netlify.toml` sets the publish folder to `public` with no build command. Under **Site configuration → Environment variables**, add `NETLIFY_PROXY_SECRET` with the same secret, with a scope that includes **Runtime**, then redeploy.
+5. **Check it:**
+   - `https://<your-site>.netlify.app/api/health` returns `{"ok":true,"ip":"…"}`. The `ip` should be **your own** public IP. If it shows a different address, raise or lower `TRUST_PROXY` on Render until it does, otherwise the login rate limit groups users wrongly.
+   - `https://<your-render-url>/api/me` returns 403. Direct API calls that skip Netlify are refused.
+   - Sign up on the Netlify site, reload, and your projects are still there.
+
+Render redeploys on every push to `main`. Its disk means each deploy has a short downtime (no zero-downtime deploys), and the service can't scale past one instance, which SQLite needs anyway.
+
+## Deploy: any container host
 
 The included `Dockerfile` runs on any container host (Fly.io, Render, Railway, a VPS):
 
