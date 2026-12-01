@@ -105,6 +105,12 @@ code { background: var(--surface-2); padding: 0 .3em; border-radius: 4px; font-s
 .brand-mark path { fill: none; stroke: var(--wood-stroke); stroke-width: 1.5; }
 .saved { margin-left: auto; font-family: var(--font); font-size: .72rem; font-weight: 500; color: var(--ok); opacity: 0; transition: opacity .3s; }
 .saved.show { opacity: 1; }
+.saved.is-saving { color: var(--muted); }
+.saved.is-offline, .saved.is-login { color: var(--warn); }
+
+.account { display: flex; align-items: center; gap: 6px; min-height: 0; }
+.account:empty { display: none; }
+.account-email { flex: 1; min-width: 0; font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
 
 .project-list { display: flex; flex-direction: column; gap: 4px; flex: 1; }
 .proj-item {
@@ -158,6 +164,28 @@ input:hover, select:hover, textarea:hover { border-color: var(--muted); }
 textarea { width: 100%; resize: vertical; line-height: 1.45; }
 input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; cursor: pointer; padding: 0; }
 .invalid { border-color: var(--danger) !important; background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+
+/* ---------- account: auth form & migration banner ---------- */
+.auth-wrap { display: grid; place-items: start center; padding-top: clamp(0px, 6vh, 60px); }
+.auth-card {
+  width: 100%; max-width: 420px; display: grid; gap: 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 24px;
+}
+.auth-card h1 { font-family: var(--font-head); font-size: 1.6rem; }
+.auth-card .lead { font-size: .95rem; }
+.field { display: grid; gap: 5px; font-weight: 600; font-size: .9rem; }
+.field input { font-weight: 400; padding: 9px 10px; }
+.auth-error { color: var(--danger); font-size: .88rem; min-height: 1.2em; margin: -4px 0; }
+.auth-error:empty { display: none; }
+.auth-switch { font-size: .9rem; color: var(--muted); text-align: center; }
+.auth-card .center .btn { margin-top: 0; }
+.migrate-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  background: var(--warn-soft); border: 1px solid var(--border-strong); border-radius: var(--radius);
+  padding: 12px 16px; margin-bottom: 20px;
+}
+.migrate-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* ---------- welcome / templates ---------- */
 .welcome { max-width: 720px; margin-bottom: 24px; display: grid; gap: 10px; }
@@ -372,6 +400,7 @@ figure.board figcaption { font-size: .78rem; color: var(--muted); font-weight: 6
     padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center;
   }
   .brand { grid-column: 1 / -1; }
+  .account { grid-column: 1 / -1; grid-row: 3; }
   .sidebar .btn.block { width: auto; grid-column: 2; grid-row: 2; }
   .proj-select-wrap { grid-column: 1; grid-row: 2; }
   .proj-select-wrap select { width: 100%; }

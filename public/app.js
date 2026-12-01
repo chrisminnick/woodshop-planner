@@ -20,7 +20,13 @@
     return { version: 1, projects: [], activeId: null, ownedTools: {}, settings: { kerf: 0.125 } };
   }
 
-  function load() {
+  // Fills in fields an older backup, the guest store or the server copy may lack.
+  function normalizeProject(p) {
+    return Object.assign({ materials: [], parts: [], hardware: [], steps: [], tools: [], skills: [], taxRate: 0, description: '' }, p);
+  }
+
+  // Guest mode: everything lives in this browser's localStorage.
+  function loadLocal() {
     try {
       const raw = localStorage.getItem(KEY);
       if (raw) {
@@ -28,6 +34,7 @@
         if (s && Array.isArray(s.projects)) {
           const base = defaultState();
           return Object.assign(base, s, {
+            projects: s.projects.map(normalizeProject),
             settings: Object.assign(base.settings, s.settings || {}),
             ownedTools: s.ownedTools || {},
           });
@@ -37,22 +44,278 @@
     return defaultState();
   }
 
-  let state = load();
+  let state = loadLocal();
+  // Account mode is on when `account.user` is set; then the server is the source of truth.
+  const account = { serverAvailable: false, user: null };
   const ui = {
-    view: state.activeId ? 'project' : 'new',
+    view: 'loading',
     tab: 'overview',
     toolFilter: 'all',
     confirmDelete: false,
     focusAfter: null,
+    authMode: 'login',
+    migrateCount: 0,
   };
 
+  // Every edit funnels through here. Callers don't need to know where data goes.
   function save() {
+    if (account.user) {
+      rememberActive();
+      if (isDirty()) scheduleSync();
+      return;
+    }
     try {
       localStorage.setItem(KEY, JSON.stringify(state));
       flashSaved();
     } catch (e) {
       toast('Couldn’t save. Browser storage is unavailable. Use “Export backup” to keep your work.');
     }
+  }
+
+  // Strictly increasing, so two edits in the same millisecond still register as a change for sync.
+  function bump(p) {
+    p.updatedAt = Math.max(Date.now(), (p.updatedAt || 0) + 1);
+  }
+
+  /* ---------- server sync (account mode) ---------- */
+
+  async function api(method, url, body) {
+    const headers = { 'X-Requested-With': 'fetch' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, {
+      method, headers, credentials: 'same-origin',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* empty body */ }
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  const sync = {
+    base: {},        // project id -> updatedAt last confirmed by the server
+    prefsJSON: '',   // prefs last confirmed by the server
+    timer: null,
+    running: false,
+    again: false,
+    failures: 0,
+    authLost: false,
+  };
+
+  const prefsJSON = () => JSON.stringify({ ownedTools: state.ownedTools, settings: state.settings });
+
+  function isDirty() {
+    if (!account.user) return false;
+    const ids = new Set(state.projects.map((p) => p.id));
+    return state.projects.some((p) => sync.base[p.id] !== p.updatedAt)
+      || Object.keys(sync.base).some((id) => !ids.has(id))
+      || prefsJSON() !== sync.prefsJSON;
+  }
+
+  function scheduleSync(delay) {
+    if (sync.authLost) return;
+    clearTimeout(sync.timer);
+    setStatus('saving');
+    sync.timer = setTimeout(runSync, delay == null ? 600 : delay);
+  }
+
+  class AuthLost extends Error {}
+
+  async function call(method, url, body) {
+    const r = await api(method, url, body);
+    if (r.status === 401) throw new AuthLost();
+    return r;
+  }
+
+  // Pushes whatever differs from the last server-confirmed state. Safe to call any time.
+  async function runSync() {
+    clearTimeout(sync.timer);
+    if (!account.user) return true;
+    if (sync.running) { sync.again = true; return false; }
+    sync.running = true;
+    let conflicts = 0;
+    try {
+      const ids = new Set(state.projects.map((p) => p.id));
+      for (const id of Object.keys(sync.base)) {
+        if (ids.has(id)) continue;
+        const r = await call('DELETE', '/api/projects/' + encodeURIComponent(id));
+        if (!r.ok) throw new Error('delete ' + r.status);
+        delete sync.base[id];
+      }
+      for (const p of state.projects.slice()) {
+        if (sync.base[p.id] === p.updatedAt) continue;
+        const snapshot = JSON.parse(JSON.stringify(p));
+        const base = sync.base[p.id];
+        const r = await call('PUT', '/api/projects/' + encodeURIComponent(p.id), {
+          project: snapshot, baseUpdatedAt: base == null ? null : base,
+        });
+        if (r.status === 409 && r.data && r.data.project) {
+          // Changed elsewhere since we last loaded it: the server copy wins.
+          const server = normalizeProject(r.data.project);
+          const i = state.projects.findIndex((x) => x.id === p.id);
+          if (i >= 0) state.projects[i] = server;
+          sync.base[p.id] = server.updatedAt;
+          conflicts++;
+        } else if (r.ok) {
+          sync.base[p.id] = snapshot.updatedAt;
+        } else if (r.status === 400) {
+          // The server refuses this data; retrying won't help. Leave it local-only.
+          sync.base[p.id] = snapshot.updatedAt;
+          toast(`“${p.name || 'Untitled project'}” couldn’t be saved to your account. Export a backup to keep it.`);
+        } else {
+          throw new Error('put ' + r.status);
+        }
+      }
+      const pj = prefsJSON();
+      if (pj !== sync.prefsJSON) {
+        const r = await call('PUT', '/api/prefs', JSON.parse(pj));
+        if (!r.ok && r.status !== 400) throw new Error('prefs ' + r.status);
+        sync.prefsJSON = pj;
+      }
+      sync.failures = 0;
+      if (conflicts) {
+        toast(conflicts === 1 ? 'This project was changed in another tab or device. Showing the latest version.' : `${conflicts} projects were changed elsewhere. Showing the latest versions.`);
+        scheduleRender();
+      }
+      if (sync.again || isDirty()) { sync.again = false; sync.running = false; return runSync(); }
+      setStatus('saved');
+      return true;
+    } catch (e) {
+      if (e instanceof AuthLost) {
+        sync.authLost = true;
+        setStatus('login');
+        ui.authMode = 'login';
+        ui.view = 'auth';
+        toast('Your session ended. Log in again to keep saving.');
+        scheduleRender();
+      } else {
+        sync.failures++;
+        setStatus('offline');
+        sync.timer = setTimeout(runSync, Math.min(30000, 1000 * 2 ** sync.failures));
+      }
+      return false;
+    } finally {
+      sync.running = false;
+    }
+  }
+
+  const ACTIVE_KEY = () => `${KEY}:active:${account.user.id}`;
+  const DECLINED_KEY = (u) => `${KEY}:migrate-declined:${u.id}`;
+  function rememberActive() {
+    try { localStorage.setItem(ACTIVE_KEY(), state.activeId || ''); } catch (e) { /* optional */ }
+  }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+  // Switch to account mode and load that user's data from the server.
+  async function enterAccount(user) {
+    const resume = sync.authLost && account.user && account.user.id === user.id;
+    account.user = user;
+    if (resume) {
+      // Same person logged back in after their session lapsed: keep unsaved edits and push them.
+      sync.authLost = false;
+      runSync();
+      return;
+    }
+    const [pr, pf] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/prefs')]);
+    if (!pr.ok || !pf.ok) throw new Error('load failed');
+    const s = defaultState();
+    s.projects = pr.data.projects.map(normalizeProject);
+    s.ownedTools = pf.data.ownedTools || {};
+    Object.assign(s.settings, pf.data.settings || {});
+    const remembered = lsGet(ACTIVE_KEY());
+    s.activeId = s.projects.some((p) => p.id === remembered) ? remembered : (s.projects[0] ? s.projects[0].id : null);
+    state = s;
+    sync.base = {};
+    s.projects.forEach((p) => { sync.base[p.id] = p.updatedAt; });
+    sync.prefsJSON = prefsJSON();
+    sync.authLost = false;
+    sync.failures = 0;
+    ui.view = state.activeId ? 'project' : 'new';
+    ui.tab = 'overview';
+    ui.confirmDelete = false;
+    const local = loadLocal();
+    ui.migrateCount = local.projects.length && !lsGet(DECLINED_KEY(user)) ? local.projects.length : 0;
+    setStatus('idle');
+  }
+
+  function leaveAccount() {
+    clearTimeout(sync.timer);
+    account.user = null;
+    sync.base = {};
+    sync.authLost = false;
+    state = loadLocal();
+    ui.view = state.activeId ? 'project' : 'new';
+    ui.tab = 'overview';
+    ui.migrateCount = 0;
+    setStatus('idle');
+  }
+
+  async function submitAuth(form) {
+    const mode = form.dataset.mode;
+    const err = form.querySelector('.auth-error');
+    const btn = form.querySelector('button[type="submit"]');
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      const r = await api('POST', `/api/auth/${mode}`, {
+        email: form.elements.email.value, password: form.elements.password.value,
+      });
+      if (!r.ok) { err.textContent = (r.data && r.data.error) || 'Something went wrong. Try again.'; return; }
+      await enterAccount(r.data.user);
+      render();
+      window.scrollTo(0, 0);
+      toast(mode === 'signup' ? 'Account created. Your projects will be saved to it.' : `Logged in as ${r.data.user.email}.`);
+    } catch (e) {
+      err.textContent = 'Couldn’t reach the server. Check your connection and try again.';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function logout() {
+    if (isDirty() && !(await runSync())) {
+      toast('Your latest changes haven’t been saved yet. Try again in a moment.');
+      return;
+    }
+    try { await api('POST', '/api/auth/logout'); } catch (e) { /* the session cookie still clears below on next load */ }
+    leaveAccount();
+    render();
+    window.scrollTo(0, 0);
+    toast('Logged out.');
+  }
+
+  async function migrateLocal() {
+    const local = loadLocal();
+    try {
+      const r = await call('POST', '/api/projects/bulk', { projects: local.projects });
+      if (!r.ok) throw new Error('bulk ' + r.status);
+      r.data.projects.forEach((p) => {
+        state.projects.push(normalizeProject(p));
+        sync.base[p.id] = p.updatedAt;
+      });
+      Object.assign(state.ownedTools, local.ownedTools);
+      if (!state.activeId && state.projects[0]) { state.activeId = state.projects[0].id; ui.view = 'project'; }
+      try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+      ui.migrateCount = 0;
+      save();
+      render();
+      const n = r.data.projects.length;
+      toast(`Moved ${n} project${n === 1 ? '' : 's'} into your account.`);
+    } catch (e) {
+      toast(e instanceof AuthLost ? 'Your session ended. Log in again.' : 'Couldn’t upload your projects. Try again in a moment.');
+    }
+  }
+
+  async function init() {
+    try {
+      const r = await api('GET', '/api/me');
+      account.serverAvailable = true;
+      if (r.ok) await enterAccount(r.data.user);
+    } catch (e) {
+      // No server (e.g. opened from file://) or it's unreachable: guest mode.
+    }
+    if (!account.user) ui.view = state.activeId ? 'project' : 'new';
+    render();
+    document.querySelectorAll('textarea').forEach(autosize);
   }
 
   /* ---------- helpers ---------- */
@@ -305,16 +568,69 @@
     sel.innerHTML = '<option value="">Choose a project…</option>' + state.projects.map((p) =>
       `<option value="${p.id}" ${p.id === state.activeId && ui.view === 'project' ? 'selected' : ''}>${esc(p.name || 'Untitled project')}</option>`
     ).join('');
+
+    const acct = $('#account');
+    if (!account.serverAvailable) acct.innerHTML = '';
+    else if (account.user) {
+      acct.innerHTML = `<span class="account-email" title="${esc(account.user.email)}">${esc(account.user.email)}</span>
+        <button class="btn ghost small" data-act="logout">Log out</button>`;
+    } else {
+      acct.innerHTML = `<span class="account-email muted">Not logged in</span>
+        <button class="btn ghost small" data-act="show-auth" data-mode="login">Log in</button>`;
+    }
+    $('#storage-note').textContent = account.user
+      ? 'Projects are saved to your account. Export a backup now and then.'
+      : 'Projects are saved in this browser. Export a backup now and then.';
+  }
+
+  function renderAuth() {
+    const signup = ui.authMode === 'signup';
+    return `
+      <div class="auth-wrap">
+        <form class="auth-card" id="auth-form" data-mode="${signup ? 'signup' : 'login'}" novalidate>
+          <h1>${signup ? 'Create your account' : 'Log in'}</h1>
+          <p class="lead">${signup
+            ? 'Save your projects to an account so they’re on every device and safe if this browser’s data is cleared.'
+            : sync.authLost ? 'Your session ended. Log in again and your unsaved changes will be saved.' : 'Pick up your projects on any device.'}</p>
+          <label class="field">Email
+            <input type="email" name="email" autocomplete="email" required ${sync.authLost && account.user ? `value="${esc(account.user.email)}"` : ''}>
+          </label>
+          <label class="field">Password
+            <input type="password" name="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="8" required>
+            ${signup ? '<span class="muted small">At least 8 characters.</span>' : ''}
+          </label>
+          <p class="auth-error" role="alert"></p>
+          <button class="btn primary block" type="submit">${signup ? 'Create account' : 'Log in'}</button>
+          <p class="auth-switch">${signup ? 'Already have an account?' : 'New here?'}
+            <button type="button" class="link" data-act="show-auth" data-mode="${signup ? 'login' : 'signup'}">${signup ? 'Log in' : 'Create an account'}</button>
+          </p>
+          ${sync.authLost ? '' : '<p class="center"><button type="button" class="btn ghost" data-act="cancel-auth">Keep working without an account</button></p>'}
+        </form>
+      </div>`;
+  }
+
+  function renderMigrateBanner() {
+    if (!account.user || !ui.migrateCount) return '';
+    const n = ui.migrateCount;
+    return `<div class="migrate-banner" role="region" aria-label="Local projects">
+      <p>You have ${n} project${n === 1 ? '' : 's'} saved in this browser from before you logged in.</p>
+      <div class="migrate-btns">
+        <button class="btn primary small" data-act="migrate">Add ${n === 1 ? 'it' : 'them'} to my account</button>
+        <button class="btn ghost small" data-act="migrate-decline">Not now</button>
+      </div>
+    </div>`;
   }
 
   function renderMain() {
     const main = $('#main');
     const p = active();
+    if (ui.view === 'loading') { main.innerHTML = ''; return; }
+    if (ui.view === 'auth') { main.innerHTML = renderAuth(); return; }
     if (ui.view === 'new' || !p) {
-      main.innerHTML = renderTemplates();
+      main.innerHTML = renderMigrateBanner() + renderTemplates();
       return;
     }
-    main.innerHTML = `
+    main.innerHTML = renderMigrateBanner() + `
       <header class="proj-head">
         <label class="sr-only" for="proj-name">Project name</label>
         <input id="proj-name" class="proj-name" data-coll="project" data-field="name" value="${esc(p.name)}" placeholder="Project name" autocomplete="off">
@@ -841,7 +1157,7 @@
   }
 
   function touch(p) {
-    if (p) p.updatedAt = Date.now();
+    if (p) bump(p);
     save();
     scheduleRender();
   }
@@ -898,7 +1214,7 @@
       p.materials.push(m);
       p.parts.forEach((x) => { if (!x.materialId) x.materialId = m.id; });
       ui.focusAfter = `[data-coll="materials"][data-field="name"][data-id="${m.id}"]`;
-      p.updatedAt = Date.now();
+      bump(p);
       save();
       render();
       return;
@@ -955,7 +1271,7 @@
     if (!text) { input.focus(); return; }
     p.steps.push({ id: uid(), text, tip: '', done: false });
     ui.focusAfter = '#new-step';
-    p.updatedAt = Date.now();
+    bump(p);
     save();
     render();
   }
@@ -990,6 +1306,21 @@
         return;
       case 'export': exportData(); return;
       case 'import': $('#import-file').click(); return;
+      case 'show-auth':
+        ui.authMode = btn.dataset.mode === 'signup' ? 'signup' : 'login';
+        ui.view = 'auth';
+        ui.focusAfter = '#auth-form input[name="email"]';
+        render(); window.scrollTo(0, 0); return;
+      case 'cancel-auth':
+        ui.view = active() ? 'project' : 'new'; render(); return;
+      case 'logout': logout(); return;
+      case 'migrate': migrateLocal(); return;
+      case 'migrate-decline':
+        try { localStorage.setItem(DECLINED_KEY(account.user), '1'); } catch (err) { /* ignore */ }
+        ui.migrateCount = 0;
+        render();
+        toast('Your browser’s projects are still there. Log out to see them.');
+        return;
       case 'print': doPrint(); return;
       default: break;
     }
@@ -1062,7 +1393,7 @@
       }
       default: return;
     }
-    p.updatedAt = Date.now();
+    bump(p);
     save();
     render();
   });
@@ -1092,7 +1423,7 @@
         let added = 0;
         data.projects.forEach((p) => {
           if (!p || typeof p !== 'object') return;
-          const proj = Object.assign({ materials: [], parts: [], hardware: [], steps: [], tools: [], skills: [], taxRate: 0, description: '' }, p);
+          const proj = normalizeProject(p);
           if (!proj.id || existing.has(proj.id)) proj.id = uid();
           state.projects.push(proj);
           added++;
@@ -1127,14 +1458,20 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
   }
 
+  // Save indicator next to the brand. 'saved' fades out; the others stay until resolved.
   let savedTimer;
-  function flashSaved() {
+  const STATUS_TEXT = { saving: 'Saving…', saved: 'Saved', offline: 'Offline, retrying', login: 'Not saved' };
+  function setStatus(kind) {
     const el = $('#saved');
     if (!el) return;
-    el.classList.add('show');
     clearTimeout(savedTimer);
-    savedTimer = setTimeout(() => el.classList.remove('show'), 1200);
+    el.className = 'saved';
+    if (kind === 'idle') { el.textContent = ''; return; }
+    el.textContent = STATUS_TEXT[kind];
+    el.classList.add('show', 'is-' + kind);
+    if (kind === 'saved') savedTimer = setTimeout(() => el.classList.remove('show'), 1200);
   }
+  const flashSaved = () => setStatus('saved');
 
   // Expose a few helpers for quick testing in the console.
   window.WoodshopPlanner = { parseLen, fmtLen, packMaterial, computeLayout };
@@ -1153,8 +1490,16 @@
     }, 150);
   });
 
-  render();
-  document.querySelectorAll('textarea').forEach(autosize);
+  document.addEventListener('submit', (e) => {
+    if (e.target.id === 'auth-form') { e.preventDefault(); submitAuth(e.target); }
+  });
+
+  // Warn before closing the tab while edits are still on their way to the server.
+  window.addEventListener('beforeunload', (e) => {
+    if (isDirty()) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  init();
   new MutationObserver(() => document.querySelectorAll('#main textarea').forEach(autosize))
     .observe($('#main'), { childList: true });
 })();
